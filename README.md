@@ -1,84 +1,177 @@
-# Freight Rate Prediction
+# 🚚 Freight Rate Prediction
 
-Predicts the posted rate of truckload freight loads for Nov–Dec 2025 from Jan–Oct 2025 history.
-Assessment brief: [`docs/Freight_Rate_ML_Assessment.pdf`](docs/Freight_Rate_ML_Assessment.pdf) · original instructions: [`docs/ASSESSMENT_README.md`](docs/ASSESSMENT_README.md)
+[![tests](https://github.com/ravenscoat/freight_rate_prediction/actions/workflows/tests.yml/badge.svg)](https://github.com/ravenscoat/freight_rate_prediction/actions/workflows/tests.yml)
+![Python 3.12](https://img.shields.io/badge/python-3.12-blue)
+![LightGBM](https://img.shields.io/badge/model-LightGBM%20%2B%20Ridge-green)
 
-**Deliverables**
+Predicts truckload freight rates for **Nov–Dec 2025** from **Jan–Oct 2025** history
+(Spotter Machine Learning Engineer assessment).
 
-| File | What it is |
+| | |
+|---|---|
+| **Accuracy** | **1.48% MAPE** in out-of-time backtests (baseline: 4.82%) |
+| **New cities** | 1.59% MAPE on loads touching cities never seen in training |
+| **Key finding** | Rates climb **~6% in the last 40 days of every quarter**, then reset |
+
+📄 **[Read the full report (PDF)](report/Freight_Rate_Report.pdf)**
+
+---
+
+## 📦 Deliverables
+
+| File | Description |
 |---|---|
 | [`validation_predictions.csv`](validation_predictions.csv) | `load_id,predicted_rate` for all 12,000 validation loads |
-| [`data/december_chart_inputs.csv`](data/december_chart_inputs.csv) | The 31 fixed December rows with `predicted_rate` filled in |
-| [`report/Freight_Rate_Report.pdf`](report/Freight_Rate_Report.pdf) | Validation / split approach, results, and the `score.py` December chart |
-| [`scorer_results/candidate_december.png`](scorer_results/candidate_december.png) | December chart produced by the provided `score.py` |
-| [`artifacts/validation_predictions_with_intervals.csv`](artifacts/validation_predictions_with_intervals.csv) | Extra: same predictions with calibrated 80/90/95% intervals |
+| [`report/Freight_Rate_Report.pdf`](report/Freight_Rate_Report.pdf) | Validation and split approach, results, December chart |
+| [`scorer_results/candidate_december.png`](scorer_results/candidate_december.png) | December chart from the provided `score.py` |
+| [`data/december_chart_inputs.csv`](data/december_chart_inputs.csv) | The 31 December rows with predictions filled in |
+| [`artifacts/validation_predictions_with_intervals.csv`](artifacts/validation_predictions_with_intervals.csv) | *Extra:* predictions with 80 / 90 / 95% intervals |
 
-## Results (date-based backtest)
+---
 
-| Model | MAPE | Median APE | Bias |
-|---|---|---|---|
-| Rate-per-mile lookup (equipment × distance band) | 4.82% | 4.42% | −2.59% |
-| LightGBM, no time handling | 3.46% | 3.07% | −3.19% |
-| **Final: daily market/quarter component + LightGBM/Ridge blend** | **1.48%** | **1.24%** | **−0.14%** |
+## 📈 December prediction chart
 
-Loads touching cities never seen in training: 1.59% MAPE (8 validation cities are new).
+Fixed lane: Lexington → Fort Wayne · 360 mi · Dry Van · 32,000 lb · only the date changes.
 
-## Setup and run (Python 3.12)
+![December prediction chart](scorer_results/candidate_december.png)
 
-The assessment's raw data is not committed. Put Spotter's files in `data/` with these names:
-`train_test.csv`, `validation.csv`, `validation_predictions_template.csv`
-(`data/december_chart_inputs.csv` is included, already filled with predictions).
+The shape comes from two patterns found in the data:
+- **Weekly market cycle:** the market index peaks every Thursday.
+- **Quarter-end ramp:** December is a quarter-end, so rates rise through the second half of the month.
+
+---
+
+## 🔍 Key finding: rates rise before every quarter-end
+
+After removing distance, location, equipment and weight, the day-to-day rate level is explained almost
+entirely (**R² 0.987**) by three things: the market index, a level that steps up each quarter, and this ramp:
+
+![Quarter-end ramp](artifacts/figures/quarter_end_ramp.png)
+
+The ramp repeats almost identically in Q1, Q2 and Q3, and does not appear at normal month-ends.
+
+---
+
+## 🚀 Quick start
+
+**1. Set up** (Python 3.12)
 
 ```bash
 python -m venv .venv
-# Windows: .venv\Scripts\activate    macOS/Linux: source .venv/bin/activate
+source .venv/bin/activate          # Windows: .venv\Scripts\activate
 pip install -r requirements.txt
+```
 
-python -m src.data       # cleaning summary (optional)
-python -m src.backtest   # date-based backtest of all model variants  (~5 min)
-python -m src.train      # fit on Jan-Oct, write validation_predictions.csv + December predictions
+**2. Add the data.** Spotter's raw files are not committed. Put them in `data/`:
+
+```
+data/train_test.csv
+data/validation.csv
+data/validation_predictions_template.csv
+```
+
+**3. Run**
+
+```bash
+python -m src.backtest   # compare models with date-based folds   (~5 min)
+python -m src.train      # train on Jan–Oct, write the prediction files
 python score.py --predictions validation_predictions.csv --december-predictions data/december_chart_inputs.csv
-python -m src.report     # build report/Freight_Rate_Report.pdf
+python -m src.report     # rebuild the PDF report
 ```
 
-`src.train` uses the backtest residuals for the prediction intervals, so run `src.backtest` first.
-All randomness is seeded, so reruns reproduce the same files.
+**Run the tests** (no data needed):
 
-**Tests:** `python -m pytest -q` (runs on every push via GitHub Actions; needs no raw data). They check the cleaning
-rules, that the quarter-end ramp is recovered from synthetic data, that no future or own-row targets leak into
-training, and that the committed submission files pass `score.py`'s own validators.
+```bash
+python -m pytest -q
+```
 
-## Approach in brief
+All randomness is seeded, so every rerun produces identical files.
 
-**Data quality** (`src/data.py`): negative weights are sign errors → `abs()`; missing weight → equipment median;
-missing `market_index` → that day's median (date explains 97.8% of it); 677 corrupted rates (2–6× or 0.2–0.5× normal,
-with an empty gap in between) are dropped from training; December chart rows get coordinates and market values from
-lookups because the file doesn't have them.
+---
 
-**Split and validation** (`src/backtest.py`): out-of-time only. The real task trains through the first month of a
-quarter (October) and predicts the next two months, which include the quarter-end. The two main folds reproduce that
-exactly (Jan–Apr → May–Jun, Jan–Jul → Aug–Sep); a stress fold (Jan–Aug → Sep–Oct) tests a quarter never seen.
+## 🧠 Approach
 
-**Key finding**: after removing lane and load effects, the daily rate level is explained (R² 0.987) by the market index,
-a level that steps up each quarter, and a ramp of ~+5.8% over the last ~40 days of every quarter. December is a
-quarter-end, so the December chart rises through the month on top of the weekly market cycle. Whether December really
-spikes is the biggest open risk (`quote_signal` stays flat in Nov–Dec); report section 5 weighs the evidence and
-the cost of being wrong (about ±1.8 MAPE points either way).
+<details>
+<summary><b>1. Data cleaning</b>: every rule checked against the data first</summary>
+<br>
 
-**Model** (`src/model.py`): log(rate per mile) = daily component (market + quarter level + quarter-end ramp, fitted
-by least squares on daily averages) + cross-sectional blend of LightGBM (60%) and spline-Ridge (40%) on distance,
-coordinates, equipment, weight and each load's market deviation from its day. `quote_signal` is not used: it only
-proxies the quarter-end ramp and made a backtest fold twice as bad.
+| Issue | Evidence | Fix |
+|---|---|---|
+| Negative weights (292) | Same pattern as positive weights once flipped | Take the absolute value |
+| Missing weights (300) | Random, no effect on rate | Equipment median |
+| Missing market index (374) | 98% explained by the date | Same-day median |
+| Corrupted rates (677, 1.4%) | 2–6× or 0.2–0.5× normal, with nothing in between | Drop from training |
+| 8 new cities in validation | Not in training data | Use coordinates, not city IDs |
 
-## Layout
+`quote_signal` is not used: it carries no rate information within a day and made one backtest fold twice as bad.
+
+</details>
+
+<details>
+<summary><b>2. Train / test split</b>: why it's date-based</summary>
+<br>
+
+- **No random split.** Loads on the same day share a market level, so a random split leaks the test days' market into training and overstates accuracy.
+- **Folds match the real task.** The real task trains through October (month 1 of Q4) and predicts Nov–Dec, which includes the quarter-end. The two main folds do the same:
+  - Train Jan–Apr → test May–Jun
+  - Train Jan–Jul → test Aug–Sep
+- **Stress test.** Train Jan–Aug → test Sep–Oct, which crosses into a quarter the model has never seen.
+
+</details>
+
+<details>
+<summary><b>3. Model</b>: two parts</summary>
+<br>
+
+**Target:** log(rate per mile). Distance drives most of the price, so modelling per-mile lets the model focus on everything else.
+
+1. **Daily market component.** Market index + quarter level + quarter-end ramp, fitted on daily averages. It has few parameters, so it extends into Nov–Dec predictably.
+2. **Load-level component.** A 60/40 blend of LightGBM and a spline Ridge on distance, coordinates, equipment, weight and each load's market deviation from its day.
+
+</details>
+
+<details>
+<summary><b>4. Results</b>: all variants compared</summary>
+<br>
+
+| Model | MAPE | Median APE | Bias |
+|---|---:|---:|---:|
+| Rate-per-mile lookup (baseline) | 4.82% | 4.42% | −2.59% |
+| LightGBM, no time handling | 3.46% | 3.07% | −3.19% |
+| LightGBM, date as a feature | 2.23% | 1.75% | −1.63% |
+| LightGBM, linear trend | 1.77% | 1.45% | +0.02% |
+| LightGBM + quarter component | 1.49% | 1.26% | −0.14% |
+| **Final: blend + quarter component** | **1.48%** | **1.24%** | **−0.14%** |
+
+The blend and LightGBM alone are tied; the blend is kept because it is more stable on unseen cities.
+
+</details>
+
+<details>
+<summary><b>5. Biggest risk</b>: is the December spike real?</summary>
+<br>
+
+The ramp appeared before all three observed quarter-ends. But `quote_signal`, which rose before each of those,
+stays flat in Nov–Dec. The bet is symmetric: being wrong either way costs about **±1.8 MAPE points**, so the
+better-supported side (keep the ramp) was chosen. Report section 5 has the full evidence.
+
+</details>
+
+---
+
+## 🗂️ Project structure
 
 ```
-src/data.py       loading + cleaning (Cleaner, bad-label flag)
-src/features.py   target-free features (+ optional lane encoder, off in final model)
-src/model.py      QuarterTime daily component, RateModel, BlendModel (final)
-src/backtest.py   date-based folds, model comparison, unseen-city test
-src/train.py      final fit + submission files + prediction intervals
-src/report.py     figures + PDF report
-score.py          provided scorer (unchanged)
-tests/            pytest suite on synthetic data + checks of the submission files
+├── src/
+│   ├── data.py        loading and cleaning
+│   ├── features.py    feature engineering
+│   ├── model.py       daily component + final blend model
+│   ├── backtest.py    date-based folds and model comparison
+│   ├── train.py       final training and submission files
+│   └── report.py      figures and PDF report
+├── tests/             pytest suite (synthetic data, no raw data needed)
+├── report/            PDF report
+├── artifacts/         backtest results, figures, prediction intervals
+├── docs/              original assessment brief
+└── score.py           provided scorer (unchanged)
 ```
