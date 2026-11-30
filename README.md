@@ -165,13 +165,13 @@ better-supported side (keep the ramp) was chosen. Report section 5 has the full 
 ├── src/
 │   ├── data.py        loading and cleaning
 │   ├── features.py    feature engineering
-│   ├── model.py       daily component + final blend model
-│   ├── backtest.py    date-based folds and model comparison
-│   ├── train.py       final training and submission files
+│   ├── model.py       final model
+│   ├── backtest.py    date-based validation
+│   ├── train.py       training + submission files
 │   └── report.py      figures and PDF report
-├── tests/             pytest suite (synthetic data, no raw data needed)
+├── tests/             tests (no raw data needed)
 ├── report/            PDF report
-├── artifacts/         backtest results, figures, prediction intervals
+├── artifacts/         results, figures, intervals
 ├── docs/              original assessment brief
 └── score.py           provided scorer (unchanged)
 ```
