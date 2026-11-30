@@ -159,6 +159,51 @@ def fig_december(model, december, dec_pred):
     return _save(fig, "december_decomposition.png")
 
 
+def ramp_evidence(actual, model, train, validation):
+    """Last 30 days vs mid-quarter (46-75 days before end), per quarter: rate level and the
+    feature-side signals that could hint at a quarter-end spike in Nov-Dec, where rates are unknown."""
+    feats = pd.concat([train, validation])
+    day = feats.groupby("date").agg(qs=("quote_signal", "mean"), qs_sd=("quote_signal", "std"), n=("load_id", "size"))
+    dates = pd.Series(day.index)
+    dtq = pd.Series(days_to_quarter_end(dates), index=day.index)
+    q = pd.Series(dates.dt.to_period("Q").astype(str).to_numpy(), index=day.index)
+    qt = model.lgbm.qtime
+    md = dates.map(model.lgbm.daily["market_index"]).to_numpy()
+    lvl = pd.Series(np.nan, index=day.index)
+    lvl.loc[actual.index] = actual.to_numpy() - qt.market_coef * md[day.index.isin(actual.index)]
+    rows = []
+    # train.csv and validation.csv sample loads at different daily volumes (~158 vs ~197/day), so the
+    # feature comparisons only use mid-quarter days from the same file as the late window.
+    in_val = pd.Series(day.index >= validation.date.min(), index=day.index)
+    for name in ("2025Q1", "2025Q2", "2025Q3", "2025Q4"):
+        late, mid = (q == name) & (dtq <= 30), (q == name) & (dtq > 45) & (dtq <= 75)
+        same = in_val == in_val[late].iloc[0]
+        rate = 100 * (np.exp(lvl[late].mean() - lvl[mid].mean()) - 1) if lvl[late].notna().any() else np.nan
+        rows.append([name, "not observed" if np.isnan(rate) else f"{rate:+.1f}%",
+                     f"{100*(day.qs[late].mean()/day.qs[mid & same].mean()-1):+.1f}%",
+                     f"{100*(day.qs_sd[late].mean()/day.qs_sd[mid & same].mean()-1):+.1f}%",
+                     f"{100*(day.n[late].mean()/day.n[mid & same].mean()-1):+.1f}%"])
+    return rows
+
+
+def ramp_cost(model, validation):
+    """Extra MAPE points if the truth has a fraction k of the ramp but we predict the full ramp."""
+    r = ramp_basis(validation.date) @ model.lgbm.qtime.ramp_coef
+    return {k: 100 * np.mean(np.abs(np.exp((1 - k) * r) - 1)) for k in (0.0, 0.5)}
+
+
+def fig_december_sensitivity(model, december, dec_pred):
+    ramp = ramp_basis(december.date) @ model.lgbm.qtime.ramp_coef
+    fig, ax = plt.subplots(figsize=(7.2, 2.6))
+    for scale, style, label in [(1.0, "-", "full ramp (submitted)"), (0.5, "--", "half ramp"), (0.0, ":", "no ramp")]:
+        ax.plot(december.date, dec_pred * np.exp((scale - 1) * ramp), style, color=ACCENT if scale == 1 else MUTED,
+                linewidth=2 if scale == 1 else 1.4, label=label)
+    ax.set_ylabel("$", fontsize=8); ax.xaxis.set_major_formatter(matplotlib.dates.DateFormatter("%d"))
+    ax.set_xlabel("December 2025 (day)", fontsize=8)
+    ax.legend(frameon=False, fontsize=7.5, loc="upper left"); _style(ax)
+    return _save(fig, "december_sensitivity.png")
+
+
 # ---------------------------------------------------------------- PDF
 def build():
     train, validation, december = load_clean()
@@ -173,7 +218,10 @@ def build():
     actual, fitted = daily_components(train, validation, model)
 
     figs = {"gap": fig_label_gap(train), "split": fig_split(), "daily": fig_daily(actual, fitted),
-            "ramp": fig_ramp(actual, model), "bt": fig_backtest(res), "dec": fig_december(model, december, dec_pred)}
+            "ramp": fig_ramp(actual, model), "bt": fig_backtest(res), "dec": fig_december(model, december, dec_pred),
+            "sens": fig_december_sensitivity(model, december, dec_pred)}
+    evidence = ramp_evidence(actual, model, train, validation)
+    cost = ramp_cost(model, validation)
 
     ss = getSampleStyleSheet()
     H1 = ParagraphStyle("H1", parent=ss["Heading1"], fontSize=17, textColor=colors.HexColor(ACCENT), spaceAfter=4)
@@ -259,7 +307,11 @@ def build():
            Paragraph("What the comparison shows: (1) time handling matters most. A GBM with no time information is biased −3%; adding <i>t</i> as a feature "
                      "or a linear trend helps but cannot represent the quarter structure. (2) Giving the GBM the raw daily market level lets it use the "
                      "market as a date proxy; modelling the daily level explicitly and giving the GBM only each load's deviation from its day's market is "
-                     "more stable. (3) Lane target-encodings add nothing once coordinates are used, and hurt on unseen cities, so they are off.", S)]
+                     "more stable. (3) Lane target-encodings add nothing once coordinates are used, and hurt on unseen cities, so they are off. "
+                     f"(4) <b>The final blend and LightGBM alone are tied</b> ({fin['MAPE%']:.2f}% vs {matched.loc['lgbm, quarter', 'MAPE%']:.2f}%, "
+                     "well inside fold-to-fold noise). The blend is kept for robustness, not accuracy: on loads touching unseen cities Ridge "
+                     "is more accurate than LightGBM, and the blend was best or within 0.01 points of the best in every fold. "
+                     "Nine variants were compared on the same two folds, so small differences between the top variants should not be over-read.", S)]
 
     st += [PageBreak(), Paragraph("3. The key pattern: quarter-level steps and a quarter-end ramp", H2),
            Paragraph("After removing distance, geography, equipment and weight, the remaining <b>daily</b> rate level is explained to R² 0.987 by three terms: "
@@ -279,27 +331,42 @@ def build():
            Paragraph(f"Sanity check: this lane's Dry Van loads in Aug–Oct priced at $790–$840 per 360 mi at lighter weights; Q4's higher level and the 32k lb "
                      f"weight put early December at ~${dec_pred[0]:.0f}.", S)]
 
-    st += [Paragraph("5. Model", H2)] + bl([
+    st += [PageBreak(), Paragraph("5. Is the December spike real? Evidence, decision, and cost if wrong", H2),
+           Paragraph("Rates for Nov–Dec are unknown, but validation.csv has the loads' features. Comparing the last 30 days of each quarter "
+                     "with mid-quarter (46–75 days before the end):", B), Spacer(1, 3),
+           table([["Quarter", "Rate level", "quote_signal mean", "quote_signal spread", "Loads per day"]] + evidence,
+                 [2.4 * cm, 2.8 * cm, 3.4 * cm, 3.6 * cm, 3.0 * cm]), Spacer(1, 4)] + bl([
+        "<b>For the ramp:</b> rates rose before all three observed quarter-ends with the same shape, and a year-end freight peak is "
+        "the common pattern in the industry.",
+        "<b>Against it:</b> quote_signal's level and spread rose before each of the three earlier quarter-ends, but are flat through "
+        "Nov–Dec (Nov–Dec quote_signal is flatter than any period of the training data). Load volume says nothing either way.",
+        "<b>Reading:</b> either December has no spike, or quote_signal was produced differently for the validation months and is not "
+        "informative there. The second fits the other evidence: quote_signal carries no rate information within a day, and using it "
+        "made backtests worse.",
+        f"<b>Decision:</b> the bet is symmetric. If the truth has no spike, the full ramp adds ~{cost[0.0]:.1f} MAPE points on the "
+        f"validation set (half ramp: ~{cost[0.5]:.1f}); leaving the ramp out costs the same ~{cost[0.0]:.1f} points if the spike is real. "
+        "For absolute-error metrics the best single choice is the more likely scenario, not the average, so the full ramp is submitted.",
+    ]) + [Spacer(1, 3), img(figs["sens"], 15.5)]
+
+    st += [Paragraph("6. Model", H2)] + bl([
         "<b>Target:</b> log(rate per mile). Distance is the dominant driver (r = 0.91 with rate); modelling per-mile lets the trees spend their splits "
         "on everything else, and the log makes effects multiplicative, as freight pricing is.",
         "<b>Daily component</b> (<font face='Courier'>QuarterTime</font>): least squares on daily mean residuals: market index + quarter dummies + "
         "piecewise-linear ramp with knots 45/30/15 days before quarter-end. Few parameters, so it extrapolates predictably.",
         "<b>Cross-sectional component:</b> LightGBM (3 seeds) and a spline-Ridge on distance, coordinates, lat/lon deltas, circuity, equipment, weight, "
         "day-of-week and each load's market deviation from its day's median; blended 60/40 in log space. Ridge extrapolates better to new cities, "
-        "LightGBM captures interactions; the blend beat both in both matched folds.",
+        "LightGBM captures interactions; accuracy is tied with LightGBM alone (see section 2).",
         f"<b>Prediction intervals:</b> split-conformal widths from the matched-fold residuals (true out-of-time forecasts). Empirical coverage on clean labels: "
         + ", ".join(f"{k}% → {100*v:.1f}%" for k, v in cov.items())
         + f"; including corrupted labels: " + ", ".join(f"{k}% → {100*v:.1f}%" for k, v in cov_all.items()) + ".",
     ])
-    st += [Paragraph("6. Risks and limitations", H2)] + bl([
-        "<b>December ramp size.</b> The ramp appeared in all three observed quarter-ends, but quote_signal (which rose before each earlier quarter-end) rises "
-        "less before December. If December's spike is weaker, late-December predictions could be up to ~5% high. The ramp is kept because it is the "
-        "best-supported pattern in the data and matches the known year-end peak.",
+    st += [Paragraph("7. Risks and limitations", H2)] + bl([
+        f"<b>December spike</b> (section 5): the largest single risk, about ±{cost[0.0]:.1f} MAPE points on the validation set.",
         "<b>Corrupted labels in the hidden truth.</b> If ~1.4% of the validation labels carry the same corruption, no model can match them; they inflate "
         "RMSE far more than MAE/MAPE (see the 'incl. bad labels' column).",
         "<b>One year of history.</b> Quarter levels are carried forward, not forecast. The stress fold (new quarter never seen) shows the cost: ~2.1% MAPE.",
     ])
-    st += [Paragraph("7. Reproduce", H2), Paragraph(
+    st += [Paragraph("8. Reproduce", H2), Paragraph(
         "<font face='Courier' size='8'>python -m venv .venv · pip install -r requirements.txt · python -m src.backtest · python -m src.train · "
         "python score.py --predictions validation_predictions.csv --december-predictions data/december_chart_inputs.csv · python -m src.report</font>", B)]
 

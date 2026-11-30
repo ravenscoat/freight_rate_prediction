@@ -44,6 +44,10 @@ python -m src.report     # build report/Freight_Rate_Report.pdf
 `src.train` uses the backtest residuals for the prediction intervals, so run `src.backtest` first.
 All randomness is seeded, so reruns reproduce the same files.
 
+**Tests:** `python -m pytest -q` (runs on every push via GitHub Actions; needs no raw data). They check the cleaning
+rules, that the quarter-end ramp is recovered from synthetic data, that no future or own-row targets leak into
+training, and that the committed submission files pass `score.py`'s own validators.
+
 ## Approach in brief
 
 **Data quality** (`src/data.py`): negative weights are sign errors → `abs()`; missing weight → equipment median;
@@ -57,7 +61,9 @@ exactly (Jan–Apr → May–Jun, Jan–Jul → Aug–Sep); a stress fold (Jan�
 
 **Key finding**: after removing lane and load effects, the daily rate level is explained (R² 0.987) by the market index,
 a level that steps up each quarter, and a ramp of ~+5.8% over the last ~40 days of every quarter. December is a
-quarter-end, so the December chart rises through the month on top of the weekly market cycle.
+quarter-end, so the December chart rises through the month on top of the weekly market cycle. Whether December really
+spikes is the biggest open risk (`quote_signal` stays flat in Nov–Dec); report section 5 weighs the evidence and
+the cost of being wrong (about ±1.8 MAPE points either way).
 
 **Model** (`src/model.py`): log(rate per mile) = daily component (market + quarter level + quarter-end ramp, fitted
 by least squares on daily averages) + cross-sectional blend of LightGBM (60%) and spline-Ridge (40%) on distance,
@@ -74,4 +80,5 @@ src/backtest.py   date-based folds, model comparison, unseen-city test
 src/train.py      final fit + submission files + prediction intervals
 src/report.py     figures + PDF report
 score.py          provided scorer (unchanged)
+tests/            pytest suite on synthetic data + checks of the submission files
 ```
