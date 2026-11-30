@@ -1,0 +1,89 @@
+{
+  "matched": [
+    {
+      "variant": "baseline (equip x dist)",
+      "MAE": 113.656,
+      "RMSE": 153.161,
+      "MAPE%": 4.822,
+      "MedAPE%": 4.423,
+      "Bias%": -2.587,
+      "MAE_all_labels": 165.064
+    },
+    {
+      "variant": "ridge + splines, quarter",
+      "MAE": 36.992,
+      "RMSE": 54.323,
+      "MAPE%": 1.534,
+      "MedAPE%": 1.293,
+      "Bias%": -0.136,
+      "MAE_all_labels": 89.255
+    },
+    {
+      "variant": "lgbm, no time",
+      "MAE": 83.418,
+      "RMSE": 117.374,
+      "MAPE%": 3.461,
+      "MedAPE%": 3.066,
+      "Bias%": -3.191,
+      "MAE_all_labels": 135.17
+    },
+    {
+      "variant": "lgbm, t as feature",
+      "MAE": 53.502,
+      "RMSE": 82.23,
+      "MAPE%": 2.227,
+      "MedAPE%": 1.749,
+      "Bias%": -1.627,
+      "MAE_all_labels": 105.647
+    },
+    {
+      "variant": "lgbm, linear trend",
+      "MAE": 42.366,
+      "RMSE": 63.844,
+      "MAPE%": 1.774,
+      "MedAPE%": 1.446,
+      "Bias%": 0.016,
+      "MAE_all_labels": 94.59
+    },
+    {
+      "variant": "lgbm, quarter, market in GBM",
+      "MAE": 36.292,
+      "RMSE": 52.925,
+      "MAPE%": 1.534,
+      "MedAPE%": 1.282,
+      "Bias%": 0.076,
+      "MAE_all_labels": 88.537
+    },
+    {
+      "variant": "lgbm, quarter + lane enc",
+      "MAE": 35.849,
+      "RMSE": 52.674,
+      "MAPE%": 1.492,
+      "MedAPE%": 1.25,
+      "Bias%": -0.174,
+      "MAE_all_labels": 88.126
+    },
+    {
+      "variant": "lgbm, quarter",
+      "MAE": 35.873,
+      "RMSE": 52.668,
+      "MAPE%": 1.49,
+      "MedAPE%": 1.259,
+      "Bias%": -0.14,
+      "MAE_all_labels": 88.141
+    },
+    {
+      "variant": "blend lgbm+ridge (final)",
+      "MAE": 35.726,
+      "RMSE": 52.466,
+      "MAPE%": 1.481,
+      "MedAPE%": 1.244,
+      "Bias%": -0.138,
+      "MAE_all_labels": 88.003
+    }
+  ],
+  "unseen_city": {
+    "MAPE_unseen_city%": 1.589,
+    "MAPE_seen%": 1.479
+  }
+}

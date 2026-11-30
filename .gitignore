@@ -1,0 +1,10 @@
+.venv/
+__pycache__/
+*.pyc
+.ipynb_checkpoints/
+
+# Spotter-provided raw data is not redistributed; place the files in data/ (see README)
+data/train_test.csv
+data/validation.csv
+data/validation_predictions_template.csv
+Freight_Rate_Report.pdf

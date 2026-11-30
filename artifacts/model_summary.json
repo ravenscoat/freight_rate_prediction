@@ -1,0 +1,32 @@
+{
+  "train_rows_used": 47323,
+  "bad_labels_dropped": 677,
+  "quarter_levels_log": {
+    "2025Q1": -0.1805,
+    "2025Q2": -0.1606,
+    "2025Q3": -0.1469,
+    "2025Q4": -0.1227
+  },
+  "market_coef_log": 0.1386,
+  "ramp_knots_days": [
+    45,
+    30,
+    15
+  ],
+  "ramp_coef_log": [
+    0.0315,
+    0.0168,
+    0.0083
+  ],
+  "ramp_at_quarter_end_pct": 5.82,
+  "interval_half_width_log": {
+    "80": 0.023692252098462513,
+    "90": 0.030420035039123855,
+    "95": 0.036293216316363286
+  },
+  "validation_pred_mean": 2405.52,
+  "december_pred_min_max": [
+    830.0,
+    890.69
+  ]
+}
