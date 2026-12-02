@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import sys
+import time
 from pathlib import Path
 
 import numpy as np
@@ -16,6 +17,7 @@ import pandas as pd
 
 from .data import ROOT, TARGET, daily_market, load_clean
 from .model import BlendModel, RateModel
+from .progress import info, step
 
 FINAL = "blend lgbm+ridge (final)"
 
@@ -34,24 +36,40 @@ def metrics(y, p) -> dict:
             "Bias%": 100 * np.mean(err / y)}
 
 
+def _fold_label(start, end):
+    kind = "matched" if f"{start[:7]}..{end[:7]}" in MATCHED else "stress test"
+    last_train = pd.Timestamp(start) - pd.Timedelta(days=1)
+    last_test = pd.Timestamp(end) - pd.Timedelta(days=1)
+    return f"train Jan - {last_train:%b} -> test {pd.Timestamp(start):%b} - {last_test:%b}  ({kind})"
+
+
 def run(variants: dict[str, dict], folds=FOLDS) -> pd.DataFrame:
+    print("Loading and cleaning data", flush=True)
     train, validation, _ = load_clean()
     daily = daily_market(train, validation)
+    info(f"{len(train):,} labelled loads ({train.bad_label.sum()} corrupted rates excluded from training and scoring)")
+    info(f"{len(variants)} model variants x {len(folds)} date-based folds")
     rows, residuals = [], []
-    for start, end in folds:
+    for k, (start, end) in enumerate(folds, 1):
         fit = train[train.date < start]
         test = train[(train.date >= start) & (train.date < end)]
         clean = test[~test.bad_label]
+        step(k, len(folds), "Fold: " + _fold_label(start, end))
+        info(f"training on {(~fit.bad_label).sum():,} loads, testing on {len(clean):,} loads (never seen in training)")
+        info(f"{'variant':<30} {'MAPE':>7} {'MAE':>8} {'bias':>8} {'time':>6}")
         for name, cfg in variants.items():
             model = BlendModel() if cfg == "blend" else RateModel(**cfg)
+            t0 = time.perf_counter()
             pred = pd.Series(model.fit(fit, daily).predict(test), index=test.index)
+            secs = time.perf_counter() - t0
             if name == FINAL:
                 residuals.append(pd.DataFrame({"test": f"{start[:7]}..{end[:7]}", "date": test.date, "distance": test.distance,
                                                "log_ratio": np.log(test[TARGET] / pred), "bad_label": test.bad_label}))
             m = metrics(clean[TARGET].to_numpy(), pred[clean.index].to_numpy())
             m["MAE_all_labels"] = np.mean(np.abs(pred - test[TARGET]))
             rows.append({"variant": name, "test": f"{start[:7]}..{end[:7]}", **m})
-            print(f"  {name:<22} {start[:7]}  MAPE {m['MAPE%']:.2f}%  MAE {m['MAE']:.1f}  bias {m['Bias%']:+.2f}%", flush=True)
+            mark = "  <- final" if name == FINAL else ""
+            info(f"{name:<30} {m['MAPE%']:>6.2f}% {m['MAE']:>7.1f}$ {m['Bias%']:>+7.2f}% {secs:>5.1f}s{mark}")
     res = pd.DataFrame(rows)
     if residuals:
         pd.concat(residuals).to_csv(ARTIFACTS / "backtest_residuals_final.csv", index=False)
@@ -71,6 +89,7 @@ def unseen_city_test(n_cities: int = 8, draws: int = 3, seed: int = 0) -> pd.Dat
         test = train[(train.date >= start) & (train.date < end) & ~train.bad_label]
         for d in range(draws):
             hold = set(rng.choice(cities, n_cities, replace=False))
+            info(f"fold {start[:7]}, draw {d + 1}/{draws}: hiding {', '.join(sorted(hold))}")
             f2 = fit[~fit.pickup.isin(hold) & ~fit.delivery.isin(hold)]
             ape = np.abs(BlendModel().fit(f2, daily).predict(test) / test[TARGET].to_numpy() - 1) * 100
             touch = (test.pickup.isin(hold) | test.delivery.isin(hold)).to_numpy()
@@ -98,14 +117,18 @@ if __name__ == "__main__":
     res.to_csv(ARTIFACTS / "backtest_results.csv", index=False)
     cols = ["MAE", "RMSE", "MAPE%", "MedAPE%", "Bias%", "MAE_all_labels"]
     matched = res[res.test.isin(MATCHED)].groupby("variant", sort=False)[cols].mean().round(3)
-    print("\nMatched folds (train through month 1 of a quarter, predict the next 2 months), clean labels:\n",
-          matched.to_string())
-    print("\nStress fold Sep-Oct (new quarter never seen):\n",
-          res[~res.test.isin(MATCHED)].set_index("variant")[cols].round(3).to_string())
+    print("\n" + "=" * 100)
+    print("RESULTS: matched folds (train through month 1 of a quarter, predict the next 2 months), clean labels")
+    print("=" * 100)
+    print(matched.to_string())
+    print("\nStress fold Sep-Oct (new quarter never seen):")
+    print(res[~res.test.isin(MATCHED)].set_index("variant")[cols].round(3).to_string())
     summary = {"matched": matched.reset_index().to_dict("records")}
     if not sys.argv[1:]:
+        print("\nUnseen-city test: hide 8 random cities from training, then score loads that touch them")
         uc = unseen_city_test()
         uc.to_csv(ARTIFACTS / "unseen_city_test.csv", index=False)
         summary["unseen_city"] = uc[["MAPE_unseen_city%", "MAPE_seen%"]].mean().round(3).to_dict()
-        print("\nUnseen-city test (final blend, 8 cities removed from training):", summary["unseen_city"])
+        info(f"final model: {summary['unseen_city']['MAPE_unseen_city%']:.2f}% MAPE on unseen cities vs "
+             f"{summary['unseen_city']['MAPE_seen%']:.2f}% on seen cities")
     (ARTIFACTS / "backtest_summary.json").write_text(json.dumps(summary, indent=2))

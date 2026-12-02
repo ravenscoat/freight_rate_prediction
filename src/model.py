@@ -5,6 +5,7 @@ so the trees spend their splits on market, geography, equipment and lane effects
 """
 from __future__ import annotations
 
+from contextlib import nullcontext
 from dataclasses import dataclass, field
 
 import lightgbm as lgb
@@ -16,6 +17,7 @@ from sklearn.preprocessing import SplineTransformer, StandardScaler
 
 from .data import DISTANCE_BINS, TARGET
 from .features import LaneEncoder, base_features, baseline_log_rpm
+from .progress import info, lgbm_progress, timed
 
 LGB_PARAMS = dict(objective="regression", learning_rate=0.03, n_estimators=1500, num_leaves=31,
                   min_child_samples=40, subsample=0.8, subsample_freq=1, colsample_bytree=0.8,
@@ -81,6 +83,7 @@ class RateModel:
     trend_window_days: int = 365  # how much recent history the linear trend is fitted on
     params: dict = field(default_factory=lambda: dict(LGB_PARAMS))
     seeds: tuple = (0,)
+    verbose: bool = False         # print training progress (used by src.train)
 
     # ---- helpers -------------------------------------------------------------------------
     def _features(self, df, enc):
@@ -131,6 +134,13 @@ class RateModel:
             # Fit on residuals *before* the rough market term, so market and time are estimated jointly.
             raw = resid + 0.2 * (X0["market_daily"] - 1)
             self.qtime = QuarterTime().fit(train["date"], raw, X0["market_daily"])
+            if self.verbose and self.kind != "ridge":  # the blend's Ridge fits the identical component
+                qt = self.qtime
+                q1 = qt.levels[qt.quarters[0]]
+                info(f"Daily component fitted on {train['date'].nunique()} days")
+                info(f"  market index effect     {qt.market_coef:+.3f} on log rate")
+                info("  quarter levels vs Q1    " + "  ".join(f"{k[-2:]} {100*(np.exp(v-q1)-1):+.1f}%" for k, v in qt.levels.items()))
+                info(f"  quarter-end ramp        +{100*(np.exp(qt.ramp_coef.sum())-1):.1f}% on the last day of a quarter")
         time_eff = self._time(train)
         y_fit = y - time_eff
 
@@ -140,10 +150,27 @@ class RateModel:
         self.columns = list(X.columns)
 
         if self.kind == "ridge":
-            self.models = [make_pipeline(SplineTransformer(n_knots=6, degree=3), StandardScaler(), Ridge(alpha=1.0))
-                           .fit(self._ridge_X(X), y_fit)]
+            Xr = self._ridge_X(X)
+            if self.verbose:
+                info(f"Training spline Ridge on {len(Xr):,} loads x {Xr.shape[1]} features")
+            with timed("Ridge trained") if self.verbose else nullcontext():
+                self.models = [make_pipeline(SplineTransformer(n_knots=6, degree=3), StandardScaler(), Ridge(alpha=1.0))
+                               .fit(Xr, y_fit)]
         else:
-            self.models = [lgb.LGBMRegressor(**{**self.params, "random_state": s}).fit(X, y_fit) for s in self.seeds]
+            if self.verbose:
+                info(f"Training LightGBM on {len(X):,} loads x {X.shape[1]} features: {', '.join(X.columns)}")
+            self.models = []
+            for i, s in enumerate(self.seeds, 1):
+                m = lgb.LGBMRegressor(**{**self.params, "random_state": s})
+                if self.verbose:
+                    info(f"LightGBM model {i}/{len(self.seeds)} (seed {s})")
+                    with timed(f"  model {i} trained"):
+                        # eval_set only reports training error; it does not change the fitted model.
+                        m.fit(X, y_fit, eval_X=X, eval_y=y_fit, eval_metric="l2",
+                              callbacks=[lgbm_progress(self.params["n_estimators"])])
+                else:
+                    m.fit(X, y_fit)
+                self.models.append(m)
         return self
 
     def _ridge_X(self, X):
@@ -172,10 +199,11 @@ class BlendModel:
 
     w_lgbm: float = 0.6
     seeds: tuple = (0, 1, 2)
+    verbose: bool = False
 
     def fit(self, train: pd.DataFrame, daily: pd.DataFrame) -> "BlendModel":
-        self.lgbm = RateModel(kind="lgbm", use_encodings=False, seeds=self.seeds).fit(train, daily)
-        self.ridge = RateModel(kind="ridge", use_encodings=False).fit(train, daily)
+        self.lgbm = RateModel(kind="lgbm", use_encodings=False, seeds=self.seeds, verbose=self.verbose).fit(train, daily)
+        self.ridge = RateModel(kind="ridge", use_encodings=False, verbose=self.verbose).fit(train, daily)
         return self
 
     def predict_log_rpm(self, df: pd.DataFrame) -> np.ndarray:

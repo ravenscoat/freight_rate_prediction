@@ -87,6 +87,38 @@ python -m pytest -q
 
 All randomness is seeded, so every rerun produces identical files.
 
+<details>
+<summary><b>What <code>python -m src.train</code> prints</b> (about 10 seconds)</summary>
+<br>
+
+```
+[1/6] Loading data
+      train_test.csv                48,000 labelled loads   Jan 01 - Oct 31 2025
+      validation.csv                12,000 loads to predict  Nov 01 - Dec 31 2025
+
+[2/6] Cleaning
+      corrupted rates removed      677 (1.41%) -> training on 47,323 loads
+      cities only in validation   8: Allentown, Charlotte, Chicago, ...
+
+[3/6] Training the model (Jan - Oct 2025)
+      Daily component fitted on 304 days
+        quarter-end ramp        +5.8% on the last day of a quarter
+      LightGBM model 1/3 (seed 0)
+        tree   300/1,500   training error 1.80%
+        ...
+        tree 1,500/1,500   training error 1.53%
+      Ridge trained (0.3s)
+
+[4/6] Predicting validation loads (Nov - Dec 2025)
+[5/6] Predicting the fixed December chart
+      Dec 1 $830  ->  Dec 31 $891
+[6/6] Writing files
+
+Expected accuracy (from the date-based backtest): 1.48% MAPE, median 1.24%
+```
+
+</details>
+
 ---
 
 ## 🧠 Approach
